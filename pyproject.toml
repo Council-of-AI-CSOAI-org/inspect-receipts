@@ -29,7 +29,7 @@ test = ["pytest>=7"]
 
 [project.urls]
 Homepage = "https://csoai.org"
-Repository = "https://github.com/CSOAI-ORG/inspect-receipts"
+Repository = "https://github.com/Council-of-AI-CSOAI-org/inspect-receipts"
 
 [project.scripts]
 inspect-receipts = "inspect_receipts.cli:main"
