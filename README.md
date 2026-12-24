@@ -10,8 +10,8 @@ the installed command is `inspect-receipts`.
 UK AISI's [Inspect](https://github.com/UKGovernmentBEIS/inspect_ai) is the
 standard eval framework, but it has no cryptographic signing of results.
 `inspect-signed-receipt` fills that gap: a small, dependency-light package that hooks
-Inspect's lifecycle and emits an **Ed25519-signed, hash-chained,
-offline-verifiable measurement receipt** for every task and run.
+Inspect's lifecycle and emits an **Ed25519-signed, hash-chained
+measurement receipt** for every task and run.
 
 > **Doctrine:** *measurement, not certification.* A receipt is non-repudiable
 > evidence of **what was claimed and when** — not proof that an eval is honest,
@@ -30,11 +30,12 @@ predicates, and benchmarks stay closed and are not in this repo.
   `.eval` file is a version-dependent zstd ZIP-of-JSON; hashing those bytes is
   fragile across Inspect releases. Instead the receipt canonicalises a stable
   field subset of the `EvalLog` object — eval id, run id, task, model, dataset
-  identity, scores/metrics, timestamps — into deterministic JSON (recursively
-  sorted keys, no whitespace), then `SHA-256`-hashes and Ed25519-signs *that*.
-- **RFC 8785 JCS canonicalisation.** `content_id = sha256(JCS(canonical body))` —
-  UTF-16 code-unit key order, ECMAScript number formatting, `\u` escaping. Not
-  Python `json.dumps(sort_keys=True)`.
+  identity, scores/metrics, timestamps — into RFC 8785 JCS canonical JSON, then
+  `SHA-256`-hashes and Ed25519-signs *that*.
+- **RFC 8785 JCS canonicalisation (`inspect-signed-receipt>=0.3.1`).**
+  `content_id = sha256(JCS(canonical body))` via `jcs.canonicalize` — UTF-16
+  code-unit key order, ECMAScript number formatting (for example `1.0` -> `1`),
+  and minimal UTF-8 string escaping. Not Python `json.dumps(sort_keys=True)`.
 - **Content-addressed + hash-chained.** Each receipt declares a `binding` field
   (`content-hash` today; `merkle` is an optional profile). Verifiers report
   `binding_checked` — what was actually checked, not only pass/fail.
@@ -59,7 +60,7 @@ predicates, and benchmarks stay closed and are not in this repo.
 ## Install
 
 ```bash
-pip install inspect-signed-receipt
+pip install "inspect-signed-receipt>=0.3.1"
 # or from source:
 pip install -e .
 ```
@@ -78,15 +79,36 @@ inspect eval my_task.py --model openai/gpt-4o
 # -> ./receipts/task-<id>.receipt.json and run-<id>.receipt.json
 ```
 
-## Verify (what a UK AISI maintainer runs)
+## Verify (online CLI `--did-web` vs offline Python API)
+
+### 1. Online CLI verification (fetches published `did:web` document over HTTPS)
 
 ```bash
-# Requires trust-anchor resolution (fails closed without --did-web)
+# Fetches https://csoai.org/.well-known/did.json (or a custom DID document URL) over HTTPS
 inspect-receipts verify receipts/task-*.receipt.json --did-web
 ```
 
 `verify` exits non-zero on any failure. UNSIGNED receipts report as UNSIGNED and
 fail (they are content-addressed but not attributable to a key).
+
+### 2. Offline Python verification (pre-obtained key, zero network access)
+
+Obtain the emitter's published `did.json` (or raw 32-byte Ed25519 public key) in
+advance, then supply `trust_keys` to `inspect_receipts.verify()`:
+
+```python
+import json
+from pathlib import Path
+import inspect_receipts
+from inspect_receipts.receipt import public_keys_from_did_doc
+
+did_doc = json.loads(Path("cached-did.json").read_text(encoding="utf-8"))
+trust_keys = public_keys_from_did_doc(did_doc)
+
+receipt = json.loads(Path("receipts/task-001.receipt.json").read_text(encoding="utf-8"))
+result = inspect_receipts.verify(receipt, trust_keys=trust_keys)
+assert result.valid and result.state == "VALID"
+```
 
 ## CLI
 
@@ -98,8 +120,10 @@ inspect-receipts verify <receipt.json> [...] [--did-web [URL]]
 
 ## What is and isn't anchored
 
-**Real today:** Ed25519 signatures + a SHA-256 content-address and per-run
-hash-chain, verifiable offline against the `did:web:csoai.org` published key.
+**Real today:** Ed25519 signatures + an RFC 8785 JCS SHA-256 content-address and
+per-run hash-chain (`verify_chain()`), verifiable over HTTPS against a published
+`did:web` document (`--did-web`) or offline in Python by passing pre-obtained
+`trust_keys` to `inspect_receipts.verify()`.
 
 **Roadmap / optional (NOT wired):** transparency-log inclusion (Rekor),
 RFC 3161 timestamping, and OpenTimestamps anchoring. These are not implemented;
@@ -109,10 +133,11 @@ no receipt claims them. Do not rely on any timestamp-authority anchoring here.
 
 ```json
 {
-  "schema": "csoai.inspect-receipt/0.2",
+  "schema": "csoai.inspect-receipt/0.3",
   "kind": "task",
-  "issued_at": "2026-08-20T01:39:22Z",
+  "issued_at": "2026-12-23T01:19:27Z",
   "eval_id": "…", "run_id": "…", "prev": null,
+  "chain": { "id": "…", "seq": 0 },
   "eval_log": { "status": "success", "eval": { "eval_id": "…", "task": "…", "model": "…", "dataset": {…} }, "results": {…}, "stats": {…} },
   "eval_log_sha256": "…",
   "binding": { "type": "content-hash", "digest_alg": "sha256" },
@@ -130,8 +155,8 @@ pytest -q            # or: python tests/test_receipt.py
 
 ## Status
 
-Source tree: `0.3.0`. Latest published PyPI release checked 2026-09-13:
-`0.2.0`. Coordinate-first: answers Inspect issue
+Source tree: `0.3.1`. Latest published PyPI release checked 2026-12-24:
+`0.3.1` (`inspect-signed-receipt==0.3.1`). Coordinate-first: answers Inspect issue
 [#4413](https://github.com/UKGovernmentBEIS/inspect_ai/issues/4413) with a common
 signed-receipt envelope. License: Apache-2.0.
 
@@ -143,7 +168,8 @@ run against named commits in both directions:
 
 - **RFC 8785 canonicalisation (R1)** — [proofbundle#147](https://github.com/b7n0de/proofbundle/issues/147).
   Our encoder ran `ensure_ascii=True` while claiming JCS; it diverged on 4 of the 6 named
-  vectors. Corrected in 0.3.0, which changes `content_id` for any non-ASCII body.
+  vectors. Corrected in 0.3.0 / PyPI 0.3.1 via `jcs.canonicalize`, which changes `content_id`
+  for non-ASCII bodies and canonicalises integer-valued floats per RFC 8785 (`1.0` -> `1`).
 - **A foreign schema id is its own outcome, not invalid (R2)** — same issue, E1.
 - **`binding_checked` is true only when the digest was present *and* compared (R3)** — same issue, E2.
 - **Key resolution fails closed (R4)** — the key-resolution probes in that series.
